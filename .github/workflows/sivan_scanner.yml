@@ -1,0 +1,107 @@
+name: Sivan APK Scanner 20x80
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 0"
+
+permissions:
+  contents: write
+
+jobs:
+  scan-shard:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard:
+          - { id: "s01", bucket: "stars:>50000" }
+          - { id: "s02", bucket: "stars:25000..50000" }
+          - { id: "s03", bucket: "stars:15000..24999" }
+          - { id: "s04", bucket: "stars:10000..14999" }
+          - { id: "s05", bucket: "stars:7000..9999" }
+          - { id: "s06", bucket: "stars:5000..6999" }
+          - { id: "s07", bucket: "stars:3800..4999" }
+          - { id: "s08", bucket: "stars:3000..3799" }
+          - { id: "s09", bucket: "stars:2400..2999" }
+          - { id: "s10", bucket: "stars:1900..2399" }
+          - { id: "s11", bucket: "stars:1500..1899" }
+          - { id: "s12", bucket: "stars:1250..1499" }
+          - { id: "s13", bucket: "stars:1000..1249" }
+          - { id: "s14", bucket: "stars:880..999" }
+          - { id: "s15", bucket: "stars:780..879" }
+          - { id: "s16", bucket: "stars:700..779" }
+          - { id: "s17", bucket: "stars:630..699" }
+          - { id: "s18", bucket: "stars:580..629" }
+          - { id: "s19", bucket: "stars:540..579" }
+          - { id: "s20", bucket: "stars:500..539" }
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install APK tools, ClamAV & requests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aapt apksigner clamav clamav-freshclam
+          sudo freshclam || true
+          pip install requests
+
+      - name: Run 80-Thread Scanner
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          THREADS: "80"
+        run: python3 sivan_apk_scanner.py --bucket "${{ matrix.shard.bucket }}" --out "shard_${{ matrix.shard.id }}.json"
+
+      - name: Upload shard result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard.id }}
+          path: shard_${{ matrix.shard.id }}.json
+          if-no-files-found: ignore
+
+  merge-and-finish:
+    needs: scan-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download all shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          merge-multiple: true
+
+      - name: Merge shards & build index
+        run: python3 sivan_apk_scanner.py --merge
+
+      - name: Commit & signal completion
+        run: |
+          git config user.name "sivan-bot"
+          git config user.email "sivan-bot@users.noreply.github.com"
+          git pull --rebase || true
+          git add index-v2.json search_index.json rejected.json
+          git diff --staged --quiet || git commit -m "Complete: Sivan 20x80 GitHub APK scan"
+          git push
+          python3 - << 'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          d = json.load(open("index-v2.json", encoding="utf-8"))
+          r = json.load(open("rejected.json", encoding="utf-8"))
+          print("## ✅ اكتمل البحث والفحص في جميع المستودعات (من أعلى النجوم حتى 500★)")
+          print(f"- إجمالي التطبيقات المقبولة: **{len(d['packages'])}**")
+          print(f"- إجمالي المرفوضة/المشبوهة: **{len(r)}**")
+          EOF
